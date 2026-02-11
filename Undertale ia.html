@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Undertale RPG Engine</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=VT323&display=swap');
+        
+        body {
+            background-color: #000;
+            color: white;
+            margin: 0;
+            overflow: hidden;
+            font-family: 'VT323', monospace;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            touch-action: none;
+        }
+
+        #game-wrapper {
+            position: relative;
+            width: 100%;
+            max-width: 640px;
+            aspect-ratio: 4/3;
+            background: black;
+            border: 2px solid #333;
+        }
+
+        canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+
+        /* UI CONTROLS */
+        .overlay-controls {
+            position: absolute; bottom: 10px; width: 100%; height: 180px;
+            pointer-events: none; display: flex; justify-content: space-between; padding: 0 20px; box-sizing: border-box;
+        }
+        .pad-area { pointer-events: auto; width: 140px; height: 140px; position: relative; }
+        
+        .btn {
+            background: rgba(255, 255, 255, 0.1);
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            position: absolute; backdrop-filter: blur(2px);
+        }
+        .btn:active { background: rgba(255, 255, 255, 0.4); }
+        
+        /* D-Pad Layout */
+        #b-up { width: 40px; height: 45px; top: 0; left: 50px; border-radius: 8px 8px 0 0; }
+        #b-down { width: 40px; height: 45px; bottom: 0; left: 50px; border-radius: 0 0 8px 8px; }
+        #b-left { width: 45px; height: 40px; top: 50px; left: 0; border-radius: 8px 0 0 8px; }
+        #b-right { width: 45px; height: 40px; top: 50px; right: 0; border-radius: 0 8px 8px 0; }
+        
+        /* Action Buttons */
+        #b-z { width: 65px; height: 65px; bottom: 10px; left: 0; border-radius: 50%; background: rgba(255, 200, 0, 0.2); }
+        #b-z::after { content:'Z'; position:absolute; top:25%; left:35%; color:white; font-size:24px; }
+        #b-x { width: 50px; height: 50px; top: 10px; right: 10px; border-radius: 50%; background: rgba(0, 100, 255, 0.2); }
+        #b-x::after { content:'X'; position:absolute; top:20%; left:35%; color:white; font-size:20px; }
+
+    </style>
+</head>
+<body>
+
+<div id="game-wrapper">
+    <canvas id="gameCanvas" width="640" height="480"></canvas>
+    <div class="overlay-controls">
+        <div class="pad-area">
+            <div id="b-up" class="btn"></div><div id="b-down" class="btn"></div>
+            <div id="b-left" class="btn"></div><div id="b-right" class="btn"></div>
+        </div>
+        <div class="pad-area">
+            <div id="b-z" class="btn"></div><div id="b-x" class="btn"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+/** UNDERTALE COMPLETE ENGINE V3 **/
+const cvs = document.getElementById('gameCanvas');
+const ctx = cvs.getContext('2d');
+
+// --- GAME STATES ---
+const SCENE = { OVERWORLD:0, BATTLE:1, GAMEOVER:2 };
+const B_STATE = { MENU:0, ACT_SUB:1, ITEM_SUB:2, ENEMY_TURN:3, ATTACK_AIM:4, DIALOGUE:5, VICTORY:6 };
+
+let scene = SCENE.OVERWORLD;
+let frame = 0;
+
+// --- PLAYER ---
+const p = { 
+    x: 320, y: 300, w: 16, h: 16, 
+    hp: 20, maxHp: 20, lv: 1, xp: 0,
+    inv: 0, mode: 'red', 
+    items: ["Tarta Caramelo", "Fideos Insta", "Pieza Nieve"]
+};
+// Overworld Coords
+const worldP = { x: 320, y: 400, dir: 0 }; 
+
+// --- OVERWORLD NPCS ---
+const npcs = [
+    { name: "Froggit", x: 100, y: 200, color: "#fff", id: 0 },
+    { name: "Papyrus", x: 250, y: 150, color: "#fff", id: 1 },
+    { name: "Undyne", x: 400, y: 150, color: "#44aaff", id: 2 },
+    { name: "SANS", x: 540, y: 200, color: "#aaa", id: 3 }
+];
+
+// --- BATTLE DATA ---
+let battleState = B_STATE.MENU;
+let menuIdx = 0; // 0:Fight, 1:Act, 2:Item, 3:Mercy
+let subMenuIdx = 0;
+let currentEnemy = null;
+let bullets = [];
+let battleMsg = "";
+let battleTimer = 0;
+let attackBar = 0;
+let damageDealt = 0;
+
+// --- ENEMY DATABASE ---
+const BESTIARY = [
+    { 
+        name: "Froggit", hp: 30, maxHp: 30, atk: 4, def: 2, 
+        acts: ["Verificar", "Elogiar", "Amenazar"],
+        dialogue: ["Ribbit, ribbit.", "Froggit no te entiende.", "Hop hop."],
+        spareable: false
+    },
+    { 
+        name: "Papyrus", hp: 100, maxHp: 100, atk: 6, def: 5, 
+        acts: ["Verificar", "Coquetear", "Insultar"],
+        dialogue: ["¡NYE HEH HEH!", "¡YO, EL GRAN PAPYRUS!", "¡SPAGHETTI!"],
+        spareable: false
+    },
+    { 
+        name: "Undyne", hp: 150, maxHp: 150, atk: 8, def: 10, 
+        acts: ["Verificar", "Desafiar", "Suplicar"],
+        dialogue: ["¡NGAAAAAH!", "¡Por Asgore!", "¡Tú, pequeña basurilla!"],
+        spareable: false
+    },
+    { 
+        name: "SANS", hp: 1, maxHp: 1, atk: 1, def: 1, 
+        acts: ["Verificar", "Chiste"],
+        dialogue: ["es un día hermoso afuera.", "¿quieres pasar un mal rato?", "veo que estás ocupado."],
+        spareable: false
+    }
+];
+
+// --- INPUT SYSTEM ---
+const keys = { U:false, D:false, L:false, R:false, Z:false, X:false };
+
+function bind(id, k) {
+    const el = document.getElementById(id);
+    const press = (e) => { e.preventDefault(); keys[k]=true; handleInput(k); };
+    const release = (e) => { e.preventDefault(); keys[k]=false; };
+    el.addEventListener('touchstart', press); el.addEventListener('touchend', release);
+    el.addEventListener('mousedown', press); el.addEventListener('mouseup', release);
+}
+bind('b-up','U'); bind('b-down','D'); bind('b-left','L'); bind('b-right','R');
+bind('b-z','Z'); bind('b-x','X');
+
+document.addEventListener('keydown', e=>{ 
+    const m={ArrowUp:'U',ArrowDown:'D',ArrowLeft:'L',ArrowRight:'R',z:'Z',x:'X',Enter:'Z'};
+    if(m[e.key] && !keys[m[e.key]]) { keys[m[e.key]]=true; handleInput(m[e.key]); }
+});
+document.addEventListener('keyup', e=>{ 
+    const m={ArrowUp:'U',ArrowDown:'D',ArrowLeft:'L',ArrowRight:'R',z:'Z',x:'X',Enter:'Z'};
+    if(m[e.key]) keys[m[e.key]]=false; 
+});
+
+function handleInput(k) {
+    if(scene === SCENE.OVERWORLD) {
+        if(k==='Z') checkInteraction();
+    } 
+    else if(scene === SCENE.BATTLE) {
+        battleInput(k);
+    }
+    else if(scene === SCENE.GAMEOVER && k==='Z') {
+        location.reload();
+    }
+}
+
+// --- LOGIC: OVERWORLD ---
+function updateOverworld() {
+    let speed = 3;
+    if(keys.L) worldP.x -= speed;
+    if(keys.R) worldP.x += speed;
+    if(keys.U) worldP.y -= speed;
+    if(keys.D) worldP.y += speed;
+    
+    // Walls
+    worldP.x = Math.max(20, Math.min(620, worldP.x));
+    worldP.y = Math.max(20, Math.min(460, worldP.y));
+}
+
+function checkInteraction() {
+    for(let npc of npcs) {
+        let dx = npc.x - worldP.x;
+        let dy = npc.y - worldP.y;
+        if(Math.sqrt(dx*dx + dy*dy) < 50) {
+            startBattle(npc.id);
+            return;
+        }
+    }
+}
+
+// --- LOGIC: BATTLE ---
+function startBattle(id) {
+    scene = SCENE.BATTLE;
+    // Clone enemy data so we don't modify the database
+    currentEnemy = JSON.parse(JSON.stringify(BESTIARY[id])); 
+    battleState = B_STATE.MENU;
+    menuIdx = 0;
+    battleMsg = `* ${currentEnemy.name} te corta el paso.`;
+    
+    // Player battle init
+    p.mode = (currentEnemy.name === "SANS" || currentEnemy.name === "Papyrus") ? 'blue' : 'red';
+    p.y = 320; p.vy = 0;
+}
+
+function battleInput(k) {
+    // 1. MENU SELECTION
+    if(battleState === B_STATE.MENU) {
+        if(k==='L') menuIdx = (menuIdx-1+4)%4;
+        if(k==='R') menuIdx = (menuIdx+1)%4;
+        if(k==='Z') {
+            subMenuIdx = 0;
+            if(menuIdx === 0) { // FIGHT
+                battleState = B_STATE.ATTACK_AIM;
+                attackBar = 0;
+            }
+            else if(menuIdx === 1) battleState = B_STATE.ACT_SUB;
+            else if(menuIdx === 2) battleState = B_STATE.ITEM_SUB;
+            else if(menuIdx === 3) { // MERCY
+                if(currentEnemy.spareable) winBattle(true);
+                else { battleMsg = "* No quiere perdonarte aún."; battleState = B_STATE.DIALOGUE; }
+            }
+        }
+    }
+    // 2. SUB-MENUS (ACT / ITEM)
+    else if(battleState === B_STATE.ACT_SUB) {
+        if(k==='X') battleState = B_STATE.MENU;
+        if(k==='U') subMenuIdx = Math.max(0, subMenuIdx-1);
+        if(k==='D') subMenuIdx = Math.min(currentEnemy.acts.length-1, subMenuIdx+1);
+        if(k==='Z') handleAct(subMenuIdx);
+    }
+    else if(battleState === B_STATE.ITEM_SUB) {
+        if(k==='X') battleState = B_STATE.MENU;
+        if(k==='U') subMenuIdx = Math.max(0, subMenuIdx-1);
+        if(k==='D') subMenuIdx = Math.min(p.items.length-1, subMenuIdx+1);
+        if(k==='Z' && p.items.length > 0) useItem(subMenuIdx);
+    }
+    // 3. ATTACK AIM
+    else if(battleState === B_STATE.ATTACK_AIM) {
+        if(k==='Z') executeAttack();
+    }
+    // 4. DIALOGUE / ENEMY INTRO
+    else if(battleState === B_STATE.DIALOGUE) {
+        if(k==='Z') startEnemyTurn();
+    }
+    else if(battleState === B_STATE.VICTORY) {
+        if(k==='Z') scene = SCENE.OVERWORLD;
+    }
+}
+
+function handleAct(idx) {
+    let act = currentEnemy.acts[idx];
+    // Logic for turning Spareable
+    if( (currentEnemy.name==="Froggit" && act==="Elogiar") || 
+        (currentEnemy.name==="Papyrus" && act==="Coquetear") ||
+        (currentEnemy.name==="Undyne" && act==="Suplicar") ||
+        (currentEnemy.name==="SANS" && act==="Chiste") ) {
+        currentEnemy.spareable = true;
+        battleMsg = `* ${currentEnemy.name} está feliz contigo.`;
+    } else if (act==="Verificar") {
+        battleMsg = `* ${currentEnemy.name} - ATK ${currentEnemy.atk} DEF ${currentEnemy.def}`;
+    } else {
+        battleMsg = `* Hiciste ${act}. No pasó gran cosa.`;
+    }
+    battleState = B_STATE.DIALOGUE;
+}
+
+function useItem(idx) {
+    let item = p.items[idx];
+    p.hp = Math.min(p.maxHp, p.hp + 20); // Heal fullish
+    p.items.splice(idx, 1);
+    battleMsg = `* Comiste ${item}. HP recuperado.`;
+    battleState = B_STATE.DIALOGUE;
+}
+
+function executeAttack() {
+    let center = 576/2;
+    let dist = Math.abs(attackBar - center);
+    let dmg = Math.floor((p.lv * 10) * (1 - (dist/300)));
+    if(dist > 250) dmg = 0;
+    
+    currentEnemy.hp -= dmg;
+    damageDealt = dmg;
+    
+    if(currentEnemy.hp <= 0) winBattle(false);
+    else {
+        battleMsg = `* Atacaste. ${dmg} de daño.`;
+        battleState = B_STATE.DIALOGUE;
+    }
+}
+
+function winBattle(pacifist) {
+    battleState = B_STATE.VICTORY;
+    if(pacifist) {
+        battleMsg = "* ¡GANASTE! 0 EXP. 0 ORO.";
+    } else {
+        p.xp += 10;
+        battleMsg = "* ¡GANASTE! Ganaste EXP.";
+        // Eliminar NPC del mapa si muere
+        npcs.forEach(n => { if(n.id === currentEnemy.id) n.dead = true; });
+    }
+}
+
+function startEnemyTurn() {
+    battleState = B_STATE.ENEMY_TURN;
+    bullets = [];
+    battleTimer = 250; // frames duration
+    // Reset player box pos
+    p.x = 32 + 576/2; 
+    p.y = 250 + 140/2;
+}
+
+// --- BATTLE LOOP & BULLETS ---
+function updateBattle() {
+    frame++;
+    if(p.inv > 0) p.inv--;
+
+    if(battleState === B_STATE.ATTACK_AIM) {
+        attackBar += 10;
+        if(attackBar > 600) executeAttack(); // Miss auto
+    }
+
+    if(battleState === B_STATE.ENEMY_TURN) {
+        battleTimer--;
+        if(battleTimer <= 0) {
+            battleState = B_STATE.MENU;
+            battleMsg = "* " + currentEnemy.dialogue[Math.floor(Math.random()*currentEnemy.dialogue.length)];
+            return;
+        }
+        
+        // Spawn Bullets based on enemy
+        spawnPattern();
+        
+        // Move Bullets
+        for(let i=bullets.length-1; i>=0; i--) {
+            let b = bullets[i];
+            b.x += b.vx; b.y += b.vy;
+            
+            // Collisions
+            if(p.x < b.x+b.w && p.x+p.w > b.x && p.y < b.y+b.h && p.y+p.h > b.y) {
+                if(p.inv === 0) {
+                    p.hp -= Math.max(1, currentEnemy.atk - (p.lv)); // Simple dmg formula
+                    p.inv = 30;
+                    if(p.hp <= 0) scene = SCENE.GAMEOVER;
+                }
+            }
+            // Cleanup
+            if(b.x<-50 || b.x>700 || b.y<-50 || b.y>500) bullets.splice(i,1);
+        }
+
+        movePlayerBattle();
+    }
+}
+
+function spawnPattern() {
+    let name = currentEnemy.name;
+    let box = {x:32, y:250, w:576, h:140};
+    
+    if(name === "Froggit") {
+        if(frame%20===0) {
+            bullets.push({x:box.x+box.w, y:box.y+box.h-20, w:10, h:10, vx:-4, vy:Math.sin(frame)*3, c:'white'});
+        }
+    }
+    else if(name === "Papyrus") {
+        if(frame%25===0) {
+            // Bones bottom
+            let h = 30 + Math.random()*40;
+            let blue = Math.random() > 0.7;
+            bullets.push({x:box.x+box.w, y:box.y+box.h-h, w:10, h:h, vx:-5, vy:0, c: blue?'cyan':'white'});
+        }
+    }
+    else if(name === "Undyne") {
+        if(frame%15===0) {
+            // Homing Spears
+            let b = {x:Math.random()*640, y:0, w:4, h:20, vx:0, vy:0, c:'#44ffaa'};
+            let angle = Math.atan2(p.y - b.y, p.x - b.x);
+            b.vx = Math.cos(angle) * 6;
+            b.vy = Math.sin(angle) * 6;
+            bullets.push(b);
+        }
+    }
+    else if(name === "SANS") {
+        // Gaster Blasters (Rayos horizontales)
+        if(frame%40===0) {
+            bullets.push({x:0, y:p.y, w:640, h:20, vx:0, vy:0, c:'white', timer:10});
+        }
+        // Bones
+        if(frame%10===0) bullets.push({x:box.x+box.w, y:box.y+box.h-30, w:6, h:30, vx:-8, vy:0, c:'white'});
+    }
+}
+
+function movePlayerBattle() {
+    let speed = keys.X ? 2 : 4;
+    let box = {x:32, y:250, w:576, h:140};
+
+    if(p.mode === 'red') {
+        if(keys.L) p.x -= speed;
+        if(keys.R) p.x += speed;
+        if(keys.U) p.y -= speed;
+        if(keys.D) p.y += speed;
+    } else { // Blue (Gravity)
+        if(keys.L) p.x -= speed;
+        if(keys.R) p.x += speed;
+        // Physics
+        if(p.y + p.h >= box.y + box.h - 4) {
+            p.y = box.y + box.h - p.h - 4;
+            p.vy = 0;
+            if(keys.U) p.vy = -7;
+        } else {
+            p.vy += 0.3;
+        }
+        p.y += p.vy;
+    }
+    // Clamp
+    p.x = Math.max(box.x+2, Math.min(box.x+box.w-18, p.x));
+    p.y = Math.max(box.y+2, Math.min(box.y+box.h-18, p.y));
+}
+
+// --- RENDER ---
+function draw() {
+    ctx.fillStyle = "black"; ctx.fillRect(0,0,640,480);
+
+    if(scene === SCENE.OVERWORLD) {
+        // Draw World
+        ctx.fillStyle = "#1a1a1a";
+        ctx.fillRect(20,20,600,440); // Room floor
+        
+        // NPCs
+        ctx.font = "20px monospace";
+        npcs.forEach(n => {
+            if(!n.dead) {
+                drawSprite(n.x, n.y, n.color, n.name);
+            }
+        });
+        
+        // Player
+        drawHeart(worldP.x, worldP.y, "red");
+        
+        // UI
+        ctx.fillStyle="white"; ctx.fillText("SALA DEL JUICIO (Camina hacia ellos con Z)", 40, 40);
+    }
+    else if(scene === SCENE.BATTLE) {
+        let box = {x:32, y:250, w:576, h:140};
+        
+        // Enemy Sprite
+        if(currentEnemy) drawSprite(320, 140, currentEnemy.name==="SANS"?"#aaf":currentEnemy.spareable?"yellow":"white", currentEnemy.name);
+        
+        // Battle Box
+        ctx.strokeStyle = "white"; ctx.lineWidth=4; ctx.strokeRect(box.x, box.y, box.w, box.h);
+        ctx.fillStyle = "black"; ctx.fillRect(box.x, box.y, box.w, box.h);
+
+        // Bullets
+        if(battleState === B_STATE.ENEMY_TURN) {
+            bullets.forEach(b => {
+                ctx.fillStyle = b.c;
+                ctx.fillRect(b.x, b.y, b.w, b.h);
+            });
+            drawHeart(p.x, p.y, p.mode==='blue'?'#00aaff':'red');
+        }
+        else if(battleState === B_STATE.ATTACK_AIM) {
+            ctx.drawImage(cvs, box.x, box.y, box.w, box.h, box.x, box.y, box.w, box.h); // Keep bg
+            ctx.strokeStyle="#555"; ctx.beginPath(); ctx.ellipse(box.x+box.w/2, box.y+box.h/2, 250, 50, 0, 0, 6.28); ctx.stroke();
+            ctx.fillStyle = frame%10<5?"white":"yellow";
+            ctx.fillRect(box.x + attackBar, box.y+10, 15, box.h-20);
+        }
+        else {
+            // Text Mode
+            ctx.fillStyle = "white"; ctx.font = "26px 'VT323'";
+            
+            if(battleState === B_STATE.MENU) {
+                drawButtons();
+                ctx.fillText(battleMsg, box.x+20, box.y+40);
+            }
+            else if(battleState === B_STATE.ACT_SUB) {
+                currentEnemy.acts.forEach((a, i) => ctx.fillText("* " + a, box.x+40, box.y+40 + i*30));
+                drawHeart(box.x+20, box.y+40+subMenuIdx*30-15, "red");
+            }
+            else if(battleState === B_STATE.ITEM_SUB) {
+                p.items.forEach((item, i) => ctx.fillText("* " + item, box.x+40, box.y+40 + i*30));
+                drawHeart(box.x+20, box.y+40+subMenuIdx*30-15, "red");
+            }
+            else {
+                ctx.fillText(battleMsg, box.x+20, box.y+40);
+            }
+        }
+        
+        // Stats
+        ctx.fillStyle="white"; ctx.font="20px monospace";
+        ctx.fillText(`LV ${p.lv}   HP ${p.hp}/${p.maxHp}`, 40, 420);
+    }
+    else if(scene === SCENE.GAMEOVER) {
+        ctx.fillStyle = "white"; ctx.textAlign="center";
+        ctx.font = "40px 'VT323'"; ctx.fillText("GAME OVER", 320, 200);
+        ctx.font = "20px monospace"; ctx.fillText("No te rindas... (Z para reiniciar)", 320, 250);
+        drawHeart(310, 280, "#550000"); // Broken
+    }
+}
+
+function drawButtons() {
+    const labels = ["LUCHAR", "ACTUAR", "OBJETO", "PIEDAD"];
+    const colors = ["orange", "#00aaff", "#00ff00", "yellow"];
+    
+    labels.forEach((l, i) => {
+        let x = 32 + i*145;
+        ctx.strokeStyle = (i===menuIdx) ? "yellow" : colors[i];
+        ctx.strokeRect(x, 435, 140, 40);
+        ctx.fillStyle = (i===menuIdx) ? "yellow" : "white";
+        ctx.fillText(l, x+30, 462);
+        if(i===menuIdx) drawHeart(x+10, 450, "red");
+    });
+}
+
+function drawHeart(x, y, c) {
+    ctx.fillStyle = c;
+    ctx.beginPath();
+    ctx.moveTo(x, y + 6);
+    ctx.bezierCurveTo(x, y, x - 8, y, x - 8, y + 8);
+    ctx.bezierCurveTo(x - 8, y + 16, x, y + 22, x + 8, y + 22);
+    ctx.bezierCurveTo(x + 16, y + 22, x + 24, y + 16, x + 24, y + 8);
+    ctx.bezierCurveTo(x + 24, y, x + 16, y, x + 16, y + 6);
+    ctx.fill();
+}
+
+function drawSprite(x, y, c, name) {
+    ctx.fillStyle = c;
+    ctx.strokeStyle = "black";
+    ctx.lineWidth = 2;
+    
+    // Generic simple sprite generator based on name
+    if(name === "SANS") {
+        ctx.beginPath(); ctx.arc(x, y, 30, 0, 7); ctx.fill(); 
+        ctx.fillStyle="black"; ctx.beginPath(); ctx.arc(x-10, y, 8, 0, 7); ctx.fill(); ctx.beginPath(); ctx.arc(x+10, y, 8, 0, 7); ctx.fill();
+        ctx.fillStyle="cyan"; if(frame%30<15) ctx.fillRect(x-12, y-2, 4, 4);
+    } else if(name === "Papyrus") {
+        ctx.fillRect(x-20, y-30, 40, 60); ctx.clearRect(x-10, y+10, 20, 10);
+    } else if(name === "Undyne") {
+         ctx.beginPath(); ctx.moveTo(x, y-40); ctx.lineTo(x-30, y+20); ctx.lineTo(x+30, y+20); ctx.fill();
+    } else { // Froggit
+        ctx.beginPath(); ctx.ellipse(x, y+20, 40, 30, 0, 0, 7); ctx.fill();
+        ctx.fillStyle="black"; ctx.beginPath(); ctx.arc(x-15, y, 5, 0, 7); ctx.fill(); ctx.beginPath(); ctx.arc(x+15, y, 5, 0, 7); ctx.fill();
+    }
+    
+    ctx.fillStyle="white"; ctx.font="14px monospace"; ctx.textAlign="center";
+    ctx.fillText(name, x, y-50); ctx.textAlign="left";
+}
+
+// LOOP
+function loop() {
+    if(scene === SCENE.OVERWORLD) updateOverworld();
+    else if(scene === SCENE.BATTLE) updateBattle();
+    draw();
+    requestAnimationFrame(loop);
+}
+loop();
+
+</script>
+</body>
+</html>
